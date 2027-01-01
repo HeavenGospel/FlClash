@@ -1,12 +1,15 @@
 package com.follow.clash
 
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
+import android.app.PendingIntent
+import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
-import com.follow.clash.common.QuickAction
-import com.follow.clash.common.quickIntent
-import com.follow.clash.common.toPendingIntent
+import com.follow.clash.common.Components
+import com.follow.clash.common.GlobalState
+import com.follow.clash.common.intent
 import com.follow.clash.models.SharedState
 import com.follow.clash.service.R as ServiceR
 import kotlinx.coroutines.CoroutineScope
@@ -28,12 +31,14 @@ class TileService : android.service.quicksettings.TileService() {
         }
     }
 
-    // Always route through QuickActionActivity: startActivityAndCollapse is
-    // what closes the shade, so toggling the service in place would leave
-    // the panel open after a tap.
     override fun onClick() {
         super.onClick()
-        openQuickAction()
+        if (isLocked) {
+            unlockAndRun { ServiceState.handleToggleAction() }
+            return
+        }
+        ServiceState.handleToggleAction()
+        collapsePanel()
     }
 
     override fun onStopListening() {
@@ -59,14 +64,46 @@ class TileService : android.service.quicksettings.TileService() {
         }
     }
 
+    // No-op trampoline: the toggle runs in onClick so dropped shade launches cannot lose it, while this collapses the panel and keeps the temporary FGS start exemption.
     @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun openQuickAction() {
-        val intent = QuickAction.TOGGLE.quickIntent
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startActivityAndCollapse(intent.toPendingIntent)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+    private fun collapsePanel() {
+        val intent = Components.quickActionActivity.intent.apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION,
+            )
         }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentCreatorBackgroundActivityStartMode(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                        } else {
+                            @Suppress("DEPRECATION")
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                        },
+                    )
+                    .toBundle()
+                val pendingIntent = PendingIntent.getActivity(
+                    this,
+                    COLLAPSE_REQUEST_CODE,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    options,
+                )
+                startActivityAndCollapse(pendingIntent)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
+            }
+        }.onFailure { error ->
+            GlobalState.log("Unable to collapse quick settings panel: $error")
+        }
+    }
+
+    private companion object {
+        const val COLLAPSE_REQUEST_CODE = 1
     }
 }
